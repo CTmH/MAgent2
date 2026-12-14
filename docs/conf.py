@@ -42,6 +42,7 @@ extensions = [
     "sphinx.ext.autodoc",
     "sphinx.ext.githubpages",
     "myst_parser",
+    "sphinx_sitemap",
 ]
 
 source_suffix = {
@@ -63,12 +64,41 @@ napoleon_use_admonition_for_references = True
 # See https://github.com/sphinx-doc/sphinx/issues/9119
 napoleon_custom_sections = [("Returns", "params_style")]
 
+
+def add_agent_links(app, pagename, templatename, context, doctree):
+    """Fix the canonical URL and advertise each page's markdown version.
+
+    Sphinx builds ``pageurl`` (used for ``rel="canonical"`` and ``og:url``) as
+    ``pagename + ".html"`` even with the ``dirhtml`` builder, which produces a URL
+    that 404s (``api/env.html`` rather than ``api/env/``). The canonical URL always
+    uses the root (latest release) site, so versioned copies point to the latest docs.
+    """
+    if app.builder.name != "dirhtml":
+        return
+
+    context[
+        "pageurl"
+    ] = f"{app.config.html_baseurl.rstrip('/')}/{app.builder.get_target_uri(pagename)}"
+
+    # The markdown builder writes ``<pagename>.md``, see the docs workflows
+    if pagename in app.env.found_docs:
+        md_href = context["pathto"](f"{pagename}.md", 1)
+        context["metatags"] = (
+            context.get("metatags", "")
+            + f'\n<link rel="alternate" type="text/markdown" href="{md_href}" />'
+        )
+
+
+def setup(app):
+    app.connect("html-page-context", add_agent_links)
+
+
 # -- Options for HTML output -------------------------------------------------
 
 # The theme to use for HTML and HTML Help pages.  See the documentation for
 # a list of builtin themes.
 #
-html_theme = "furo"
+html_theme = "celshast"
 html_title = "MAgent2 Documentation"
 html_baseurl = "https://magent2.farama.org/"
 html_copy_source = False
@@ -77,6 +107,10 @@ html_theme_options = {
     "light_logo": "img/magent2.svg",
     "dark_logo": "img/magent2-white.svg",
     "gtag": "G-07SGW5KKJF",
+    "versioning": True,
+    "source_repository": "https://github.com/Farama-Foundation/MAgent2/",
+    "source_branch": "main",
+    "source_directory": "docs/",
 }
 html_context: Dict[str, Any] = {}
 html_context["conf_py_path"] = "/docs/"
@@ -87,4 +121,31 @@ html_context["github_version"] = "main"
 html_context["slug"] = "magent2"
 
 html_static_path = ["_static"]
+# Files copied verbatim to the build root (robots.txt, llms.txt)
+html_extra_path = ["_extra"]
+
+# Sitemap (sphinx-sitemap), always listing the root (latest release) URLs.
+# `site_url` needs the trailing slash as sphinx-sitemap concatenates it with the page link.
+site_url = html_baseurl.rstrip("/") + "/"
+sitemap_url_scheme = "{link}"
+sitemap_excludes = [
+    "404/",
+    "search/",
+    "genindex/",
+    "py-modindex/",
+    "_modules/*",
+]
+
+# Markdown version of each page (sphinx-markdown-builder, `-b markdown`), for LLMs and agents
+# Links between pages are relative, so they stay within the same docs version
+markdown_uri_doc_suffix = ".md"
+
 html_css_files = []
+
+
+# -- Link check (`python docs/scripts/linkcheck.py`) ----------------------------
+
+linkcheck_timeout = 30
+linkcheck_retries = 2
+# GitHub renders line and heading anchors with JavaScript, so they can't be checked
+linkcheck_anchors_ignore_for_url = [r"https://github\.com/"]
