@@ -61,6 +61,9 @@ public:
 
     // special run step
     void clear_dead();
+    int configure_pursuit(GroupHandle group, int count, const int *flags, const float *values);
+    bool include_global_density = true;
+    float critical_attack_ratio = 0, critical_kill_ratio = 0;
     void set_goal(GroupHandle group, const char *method, const int *linear_buffer);
 
     // agent
@@ -137,6 +140,13 @@ private:
 
 class Agent {
 public:
+    // Per-step pursuit inputs. A zero requirement preserves ordinary A/B rules.
+    int marker_color = 0, required_color = 0;
+    bool marked = false, needs_partner = false, expires = false;
+    float capture_price = -1;
+    int attacked_id = -1;
+    bool effective_hit = false, critical_hit = false, captured = false;
+
     Agent(AgentType &type, int id, GroupHandle group) : dead(false), absorbed(false), group(group),
                                                         next_reward(0),
                                                         type(type),

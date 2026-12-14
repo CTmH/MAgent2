@@ -349,7 +349,7 @@ void GridWorld::get_observation(GroupHandle group, float **linear_buffers, bool 
     int scale_h = (height + view_height - 1) / view_height;
     int scale_w = (width + view_width - 1) / view_width;
 
-    if (minimap_mode && !center_only) {
+    if (minimap_mode && include_global_density && !center_only) {
         minimap.data = new float [view_height * view_width * n_group];
         memset(minimap.data, 0, sizeof(float) * view_height * view_width * n_group);
 
@@ -389,7 +389,7 @@ void GridWorld::get_observation(GroupHandle group, float **linear_buffers, bool 
                          n_channel, view_width, view_height, view_x_offset, view_y_offset,
                          view_left_top_x, view_left_top_y, view_right_bottom_x, view_right_bottom_y, center_only);
 
-        if (minimap_mode && !center_only) {
+        if (minimap_mode && include_global_density && !center_only) {
             int self_x = agent->get_pos().x / scale_w;
             int self_y = agent->get_pos().y / scale_h;
             for (int j = 0; j < n_group; j++) {
@@ -434,7 +434,7 @@ void GridWorld::get_observation(GroupHandle group, float **linear_buffers, bool 
         }
     }
 
-    if (minimap_mode && !center_only)
+    if (minimap_mode && include_global_density && !center_only)
         delete [] minimap.data;
 }
 
@@ -532,7 +532,47 @@ void GridWorld::set_action(GroupHandle group, const int *actions) {
     }
 }
 
+// One validated batch per group, in current native row order. Group -1 sets
+// the two ratios once. A stale population must never index a shorter buffer.
+int GridWorld::configure_pursuit(GroupHandle group, int count, const int *flags,
+                                 const float *values) {
+    if (!complementary_pursuit || !values)
+        return -1;
+    if (group == -1 && count == 3) {
+        critical_attack_ratio = values[0];
+        critical_kill_ratio = values[1];
+        include_global_density = values[2] != 0;
+        return 0;
+    }
+    if (group < 0 || group >= groups.size() || !flags)
+        return -1;
+    auto &agents = groups[group].get_agents();
+    if (agents.size() != count)
+        return -1;
+    for (int i = 0; i < count; ++i) {
+        Agent *agent = agents[i];
+        const int *row = flags + 4 * i;
+        if (agent->get_type().complementary_attack) {
+            agent->marker_color = row[0];
+            agent->add_reward(values[i]);
+        } else {
+            agent->required_color = row[0];
+            agent->marked = row[1];
+            agent->needs_partner = row[2];
+            agent->expires = row[3];
+            agent->capture_price = values[i];
+        }
+    }
+    return 0;
+}
+
 void GridWorld::resolve_complementary_attacks(std::vector<RenderAttackEvent> &render_events) {
+    for (Group &group : groups) {
+        for (Agent *agent : group.get_agents()) {
+            agent->attacked_id = -1;
+            agent->effective_hit = agent->critical_hit = agent->captured = false;
+        }
+    }
     // Snapshot every target before applying damage. A lethal attack must not
     // hide a target from later participants or give a thread the last-hit credit.
     std::map<PositionInteger, std::vector<AttackAction>> attacks_by_target;
@@ -559,26 +599,53 @@ void GridWorld::resolve_complementary_attacks(std::vector<RenderAttackEvent> &re
         int counts[2] = {0, 0};
         for (const AttackAction &attack : attacks)
             ++counts[attack.action / target_count];
-        const bool effective = counts[0] > 0 && counts[1] > 0;
-        const int critical_count = effective ? (counts[0] == 1) + (counts[1] == 1) : 0;
+        int partners = 0;
+        for (const auto &attack : attacks)
+            partners += attack.agent->marker_color != target->required_color;
+        const bool effective = counts[0] && counts[1] &&
+            (!target->required_color || target->marked) &&
+            (!target->needs_partner || partners > 0);
+        // Removing one participant can break two requirements at once.
+        auto critical = [&](const AttackAction &attack) {
+            return effective && (counts[attack.action / target_count] == 1 ||
+                (target->needs_partner && partners == 1 &&
+                 attack.agent->marker_color != target->required_color));
+        };
+        const int critical_count = std::count_if(attacks.begin(), attacks.end(), critical);
         const float damage = effective ? type.damage : type.ineffective_damage;
 
         // Exactly one damage event per target, including same-mode attacks.
         target->be_attack(damage, true);
         const bool killed = target->is_dead();
-        target->add_reward(target->get_type().attacked_penalty);
+        if (effective || target->capture_price < 0)
+            target->add_reward(target->get_type().attacked_penalty);
         if (killed) {
             map.remove_agent(target);
             groups[target->get_group()].inc_dead_ct();
         }
         float pool = effective ? type.effective_attack_reward_pool : type.ineffective_attack_reward_pool;
-        if (killed)
-            pool += target->get_type().kill_reward;
+        const float price = target->capture_price < 0 ? target->get_type().kill_reward
+                                                       : target->capture_price;
+        float bonus = type.critical_contribution_reward_pool;
+        if (critical_count) {
+            bonus += pool * critical_attack_ratio;
+            pool *= 1 - critical_attack_ratio;
+            if (killed) {
+                bonus += price * critical_kill_ratio;
+                pool += price * (1 - critical_kill_ratio);
+            }
+        } else if (killed) {
+            pool += price;
+        }
         for (const AttackAction &attack : attacks) {
             Agent *agent = attack.agent;
             float reward = pool / attacks.size();
-            if (effective && counts[attack.action / target_count] == 1)
-                reward += type.critical_contribution_reward_pool / critical_count;
+            agent->attacked_id = target->get_id();
+            agent->effective_hit = effective;
+            agent->critical_hit = critical(attack);
+            agent->captured = killed;
+            if (agent->critical_hit)
+                reward += bonus / critical_count;
             agent->add_reward(reward);
             agent->set_last_op(killed ? OP_KILL : OP_ATTACK);
             agent->set_op_obj(target);
@@ -751,6 +818,18 @@ void GridWorld::step(int *done) {
     LOG(TRACE) << "move boundary.  ";
     do_move_for_a_buffer(move_buffer_bound, map);
 
+    // Expiration follows the last legal action, without capture credit.
+    if (complementary_pursuit) {
+        for (Group &group : groups) {
+            for (Agent *agent : group.get_agents()) {
+                if (agent->expires && !agent->is_dead()) {
+                    map.remove_agent(agent);
+                    agent->set_dead(true);
+                    group.inc_dead_ct();
+                }
+            }
+        }
+    }
     LOG(TRACE) << "calc_reward.  ";
     calc_reward();
     // Publish once before terminal entities are deleted and accumulators reset.
@@ -857,7 +936,14 @@ void GridWorld::get_info(GroupHandle group, const char *name, void *void_buffer)
     float *float_buffer = (float *)void_buffer;
     bool  *bool_buffer  = (bool *)void_buffer;
 
-    if (strequ(name, "num_threads")) {
+    if (strequ(name, "pursuit_events")) {
+        for (Agent *agent : agents) {
+            *int_buffer++ = agent->attacked_id;
+            *int_buffer++ = agent->effective_hit;
+            *int_buffer++ = agent->critical_hit;
+            *int_buffer++ = agent->captured;
+        }
+    } else if (strequ(name, "num_threads")) {
         int_buffer[0] = omp_threads;
     } else if (strequ(name, "num")) {         // int
         int_buffer[0] = groups[group].get_num();

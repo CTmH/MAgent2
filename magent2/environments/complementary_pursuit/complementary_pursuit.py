@@ -30,17 +30,26 @@ from gymnasium.utils import EzPickle
 from pettingzoo.utils.conversions import parallel_to_aec_wrapper
 
 from magent2 import gridworld as gw
+from magent2.environments._pursuit import EventAccess, Events, configure
 from magent2.environments.magent_env import magent_parallel_env, make_env
 
 
-def _get_config(map_size, minimap_mode, seed, settings):
+def _get_config(
+    map_size,
+    minimap_mode,
+    seed,
+    settings,
+    pursuer_view=4,
+    evader_view=1,
+    embedding_size=10,
+):
     cfg = gw.Config()
     cfg.set(
         dict(
             map_width=map_size,
             map_height=map_size,
             minimap_mode=minimap_mode,
-            embedding_size=10,
+            embedding_size=embedding_size,
         )
     )
     if seed is not None:
@@ -52,7 +61,7 @@ def _get_config(map_size, minimap_mode, seed, settings):
             length=1,
             hp=settings["evader_hp"],
             speed=1,
-            view_range=gw.CircleRange(1),
+            view_range=gw.CircleRange(evader_view),
             attack_range=gw.CircleRange(0),
             step_recover=settings["evader_step_recover"],
             step_reward=settings["evader_step_reward"],
@@ -69,7 +78,7 @@ def _get_config(map_size, minimap_mode, seed, settings):
             length=1,
             hp=settings["pursuer_hp"],
             speed=1,
-            view_range=gw.CircleRange(4),
+            view_range=gw.CircleRange(pursuer_view),
             complementary_attack=True,
             damage=settings["effective_damage"],
             ineffective_damage=settings["ineffective_damage"],
@@ -89,7 +98,7 @@ def _get_config(map_size, minimap_mode, seed, settings):
     return cfg
 
 
-class parallel_env(magent_parallel_env, EzPickle):
+class parallel_env(EventAccess, magent_parallel_env, EzPickle):
     """Create the environment; pool values and damage must be nonnegative.
 
     All numeric settings must be finite. HP must be positive and evader
@@ -113,6 +122,10 @@ class parallel_env(magent_parallel_env, EzPickle):
         seed=None,
         num_threads=1,
         *,
+        include_global_density=True,
+        event_stats=False,
+        critical_attack_reward_ratio=0.0,
+        critical_kill_reward_ratio=0.0,
         effective_damage=10.0,
         ineffective_damage=0.2,
         effective_attack_reward_pool=0.2,
@@ -131,6 +144,20 @@ class parallel_env(magent_parallel_env, EzPickle):
         evader_dead_penalty=-1.0,
         evader_attacked=-0.1,
     ):
+        if not isinstance(include_global_density, bool) or not isinstance(
+            event_stats, bool
+        ):
+            raise ValueError("Expected boolean density and event flags")
+        self.include_global_density = include_global_density
+        self.event_stats = event_stats
+        self.events = Events(0)
+        for ratio in (critical_attack_reward_ratio, critical_kill_reward_ratio):
+            if (
+                isinstance(ratio, bool)
+                or not isinstance(ratio, Real)
+                or not 0 <= ratio <= 1
+            ):
+                raise ValueError("Critical reward ratios must be in [0, 1]")
         settings = dict(
             effective_damage=effective_damage,
             ineffective_damage=ineffective_damage,
@@ -200,11 +227,39 @@ class parallel_env(magent_parallel_env, EzPickle):
             render_mode,
             seed,
             num_threads,
+            include_global_density=include_global_density,
+            event_stats=event_stats,
+            critical_attack_reward_ratio=critical_attack_reward_ratio,
+            critical_kill_reward_ratio=critical_kill_reward_ratio,
             **settings,
         )
         engine = gw.GridWorld(
-            _get_config(map_size, minimap_mode, seed, settings), num_threads=num_threads
+            _get_config(
+                map_size,
+                minimap_mode,
+                seed,
+                settings,
+                *getattr(self, "_view_config", ()),
+            ),
+            num_threads=num_threads,
         )
+        if (
+            event_stats
+            or critical_attack_reward_ratio
+            or critical_kill_reward_ratio
+            or not include_global_density
+            or hasattr(self, "_view_config")
+        ):
+            configure(
+                engine,
+                -1,
+                [
+                    critical_attack_reward_ratio,
+                    critical_kill_reward_ratio,
+                    include_global_density,
+                ],
+            )
+        self.reward_range = reward_range
         super().__init__(
             engine,
             engine.get_handles(),
@@ -216,6 +271,17 @@ class parallel_env(magent_parallel_env, EzPickle):
             extra_features,
             render_mode,
         )
+
+    def reset(self, seed=None, return_info=False, options=None):
+        self.events = Events(0)
+        return super().reset(seed, return_info, options)
+
+    def _compute_rewards(self, group_ids):
+        # Native row indices still include this step's terminal entities.
+        if self.event_stats:
+            self.events = Events(self.frames)
+            self.events.attacks(self.env, self.handles[1], self.possible_agents)
+        return super()._compute_rewards(group_ids)
 
     def generate_map(self):
         evader, pursuer = self.env.get_handles()
@@ -233,7 +299,11 @@ class parallel_env(magent_parallel_env, EzPickle):
             ).contains(action):
                 raise ValueError(f"Invalid action for {agent}: {action!r}")
             complete[agent] = action
-        return super().step(complete)
+        transition = super().step(complete)
+        if self.event_stats:
+            for name, info in transition[-1].items():
+                info["events"] = self.events.individual[name].copy()
+        return transition
 
 
 def raw_env(**kwargs):

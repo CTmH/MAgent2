@@ -31,6 +31,13 @@ env = battle_v4.parallel_env(num_threads=2)
 This limits each OpenMP parallel region in that environment, not the process's CPU affinity or threads used by other libraries. The native library must be built with OpenMP support to use more than one thread.
 
 
+## Heterogeneous Pursuit
+
+[Heterogeneous Pursuit v1](docs/heterogeneous_pursuit.md) adds color-specific
+marking, moving evaders and configurable arrivals to simultaneous A/B pursuit.
+Control the pursuers alone or supply actions for both teams. The guide covers
+the PettingZoo interfaces, reward sharing, visibility and per-step events.
+
 ## Complementary Pursuit
 
 ```python

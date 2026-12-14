@@ -12,7 +12,6 @@ import numpy as np
 from magent2 import gridworld as gw
 from magent2.environments import complementary_pursuit_v1 as cp
 
-
 OFFSETS = [
     (x, y) for y in range(-2, 3) for x in range(-2, 3) if 0 < abs(x) + abs(y) <= 2
 ]
@@ -313,11 +312,35 @@ def test_thread_equivalence():
         e.close()
 
 
+def test_critical_ratios_and_events():
+    for attack, kill in ((0.0, 0.0), (0.25, 0.5), (1.0, 1.0)):
+        for modes in ("AAB", "BBA", "AABB", "AB"):
+            env = Scene(
+                modes,
+                event_stats=True,
+                critical_attack_reward_ratio=attack,
+                critical_kill_reward_ratio=kill,
+            )
+            _, rewards, _, _, _ = env.step(env.attacks())
+            stats = env.get_event_stats()["team"]
+            assert stats["captures"] == stats["effective_attacks"] == 1
+            actual = [rewards[f"pursuer_{i}"] for i in range(len(modes))]
+            if len(modes) == 3:
+                base = (0.2 * (1 - attack) + 1 - kill) / 3
+                expected = [base, base, base + 0.2 + 0.2 * attack + kill]
+            else:
+                expected = [0.7, 0.7] if modes == "AB" else [0.3] * 4
+            np.testing.assert_allclose(actual, expected, atol=1e-6)
+            assert stats["critical_contributions"] == 4 - len(modes)
+            env.close()
+
+
 if __name__ == "__main__":
     if os.environ.get("MAGENT_TEST_LIBRARY"):
         gw._LIB = ctypes.CDLL(os.environ["MAGENT_TEST_LIBRARY"])
     for test in (
         test_capture_and_credit,
+        test_critical_ratios_and_events,
         test_nonlethal_and_misses,
         test_custom_rewards_and_simultaneous_targets,
         test_shapes_and_encoding,

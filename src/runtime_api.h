@@ -30,6 +30,9 @@ DLL_EXPORT int env_openmp_enabled();
 DLL_EXPORT int gridworld_get_entity_observation(EnvHandle game, GroupHandle group, float **buffers);
 DLL_EXPORT int env_complementary_pursuit_enabled();
 
+DLL_EXPORT int gridworld_pursuit_config(EnvHandle game, int group, int count,
+                                        const int *flags, const float *values);
+
 // run step
 DLL_EXPORT int env_reset(EnvHandle game);
 DLL_EXPORT int env_get_observation(EnvHandle game, GroupHandle group, float **buffer);

@@ -46,6 +46,12 @@ DLL_EXPORT int env_complementary_pursuit_enabled() {
     return 1;
 }
 
+DLL_EXPORT int gridworld_pursuit_config(EnvHandle game, int group, int count,
+                                        const int *flags, const float *values) {
+    auto *world = static_cast<::magent::gridworld::GridWorld *>(game);
+    return world->configure_pursuit(group, count, flags, values);
+}
+
 // run step
 DLL_EXPORT int env_reset(EnvHandle game) {
     LOG(TRACE) << "env reset.  ";

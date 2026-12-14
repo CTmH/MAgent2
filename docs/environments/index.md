@@ -10,5 +10,6 @@ battle
 battlefield
 combined_arms
 gather
+../heterogeneous_pursuit
 tiger_deer
 ```
