@@ -297,7 +297,7 @@ class parallel_env(Complementary):
         self.state_space = space((self.map_size, self.map_size, 5), 0)
         for group, h in enumerate(self.handles):
             obs = space(
-                self.env.get_view_space(h), self.tail, bool(group and self.extra_features)
+                self.env.get_view_space(h), self.tail, bool(group)
             )
             act = Discrete(30 if group else 5)
             for a in self.possible_agents:
@@ -545,12 +545,11 @@ class parallel_env(Complementary):
         # A mark follows its target. Build a sparse per-observer list rather
         # than adding ownership to the shared state or leaking target IDs.
         own_marks = defaultdict(list)
-        if self.extra_features:
-            for target_id, point in self._positions(0).items():
-                target = self.targets[target_id]
-                if target.ttl > 0:
-                    for marker in target.markers:
-                        own_marks[marker].append(point)
+        for target_id, point in self._positions(0).items():
+            target = self.targets[target_id]
+            if target.ttl > 0:
+                for marker in target.markers:
+                    own_marks[marker].append(point)
         for g, h in enumerate(self.handles):
             if not g and not self.options["control_evaders"]:
                 continue
@@ -570,13 +569,13 @@ class parallel_env(Complementary):
                 ys = y + dy[visible] - height // 2
                 end = channels + len(CHANNELS)
                 obs[visible, channels:end] = grid[xs, ys, 5 : 5 + len(CHANNELS)]
+                if g:
+                    for tx, ty in own_marks.get(name, ()):
+                        u, v = tx - x + width // 2, ty - y + height // 2
+                        if 0 <= u < width and 0 <= v < height and visible[v, u]:
+                            obs[v, u, end] = 1
+                    end += 1
                 if self.extra_features:
-                    if g:
-                        for tx, ty in own_marks.get(name, ()):
-                            u, v = tx - x + width // 2, ty - y + height // 2
-                            if 0 <= u < width and 0 <= v < height and visible[v, u]:
-                                obs[v, u, end] = 1
-                        end += 1
                     obs[visible, end : end + self.features] = grid[
                         xs, ys, 5 + len(CHANNELS) :
                     ]

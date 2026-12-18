@@ -202,17 +202,18 @@ entities contribute local attributes. Channel blocks appear in this order.
 | --- | ---: | --- |
 | Native grid | 5 or 7 | Wall, then presence and HP for each team, with one density channel per team in minimap mode |
 | Entity attributes | 12 | Black, white, ordinary, exclusive, heterogeneous, needs black, needs white, marked black, marked white, remaining mark fraction, finite lifetime flag, remaining life divided by maximum configured lifetime |
-| `extra_features=True`, pursuers only | 1 | This visible target carries an active mark made by the observer |
+| Own mark, all pursuers | 1 | This visible target carries an active mark made by the observer |
 | `extra_features=True` | 35 | 24 ID bits, 5 movement indicators, 2 mode indicators, 2 normalized offsets, mark indicator, previous reward |
 | `minimap_mode=True` | 2 | Visible entities' x and y coordinates divided by map size |
 
-The default pursuer observation has shape (9, 9, 17). Enabling both
-options gives (9, 9, 57). The new ownership channel precedes the 35
-existing extra features. With minimap mode off it is channel 17, otherwise
+The default pursuer observation has shape (9, 9, 18). With minimap mode
+the shape is (9, 9, 22). Enabling both options gives (9, 9, 57).
+The ownership channel is always present for pursuers, independent of
+`extra_features`. It precedes the 35 optional extra features. With minimap mode off it is channel 17, otherwise
 channel 19 (zero-based). It is 1 for each simultaneous marker observing the
 target from the next action until expiry, and 0 for other observers. Preset
 marks have no owner. The channel is absent from evader views and global state.
-Models trained on the previous extra-feature layout can drop this channel.
+Models trained on the previous layout without ownership can drop this channel.
 
 Both pursuit environments support
 `include_global_density=False` to zero density channels and self highlights

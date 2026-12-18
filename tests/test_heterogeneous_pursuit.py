@@ -56,16 +56,18 @@ def test_mark_credit():
 
 
 def test_own_active_mark():
-    for mini in (False, True):
+    for mini, extra in product((False, True), repeat=2):
         idx = 19 if mini else 17
-        e = setup_scene(extra_features=True, minimap_mode=mini, mark_duration=2)
-        assert e.state().shape[-1] == 52
+        e = setup_scene(extra_features=extra, minimap_mode=mini, mark_duration=2)
+        assert e.state().shape[-1] == 17 + 35 * extra
         obs, rewards, *_ = e.step({P0: 29, P1: 29})
         assert obs[P0][6, 4, idx] == obs[P1][4, 6, idx] == 1
         assert not obs[P2][..., idx].any()
-        assert obs["evader_0"].shape[-1] == idx + 35 + 2 * mini
+        assert obs["evader_0"].shape[-1] == idx + 35 * extra + 2 * mini
+        assert obs[P0].shape[-1] == idx + 1 + 35 * extra + 2 * mini
         assert all(e.observation_space(k).contains(x) for k, x in obs.items())
-        np.testing.assert_allclose(obs[P0][4, 4, -1 - 2 * mini], rewards[P0])
+        if extra:
+            np.testing.assert_allclose(obs[P0][4, 4, -1 - 2 * mini], rewards[P0])
         obs = e.step({"evader_0": 4})[0]
         assert obs[P0][7, 4, idx] == 1 and obs[P0][6, 4, idx] == 0
         obs = e.step({})[0]
