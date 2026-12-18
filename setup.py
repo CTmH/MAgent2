@@ -46,6 +46,11 @@ class CMakeBuild(build_ext):
                 % ", ".join(ext.name for ext in self.extensions)
             )
         cfg = "Debug" if self.debug else "Release"
+        # Pass the default explicitly so a previous OFF build cannot persist in CMakeCache.
+        openmp = os.environ.get("MAGENT_ENABLE_OPENMP", "ON").strip().upper()
+        if openmp not in {"ON", "OFF"}:
+            raise ValueError("MAGENT_ENABLE_OPENMP must be ON or OFF")
+
         for ext in self.extensions:
             if not os.path.exists(self.build_temp):
                 os.makedirs(self.build_temp)
@@ -54,6 +59,7 @@ class CMakeBuild(build_ext):
 
             cmake_config_args = [
                 f"-DCMAKE_BUILD_TYPE={cfg}",
+                f"-DMAGENT_ENABLE_OPENMP:BOOL={openmp}",
                 f"-DCMAKE_LIBRARY_OUTPUT_DIRECTORY_{cfg.upper()}={extdir}",
                 f"-DCMAKE_RUNTIME_OUTPUT_DIRECTORY_{cfg.upper()}={extdir}",
                 "-DCMAKE_ARCHIVE_OUTPUT_DIRECTORY_{}={}".format(

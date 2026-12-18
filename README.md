@@ -114,7 +114,7 @@ MAgent2 supports Linux and macOS and Python 3.11+.
 
 ### Building from source
 
-Source builds require a C++ compiler with OpenMP support and its OpenMP runtime
+By default, source builds require a C++ compiler with OpenMP support and its runtime
 (for example, GCC with libgomp on Linux or macOS). These are system dependencies;
 `pyproject.toml` installs the Python build tools, including CMake 4.0+, but does not
 install the compiler or OpenMP runtime. Configuration fails if OpenMP is missing.
@@ -133,8 +133,18 @@ CC=/opt/local/bin/gcc-mp-15 CXX=/opt/local/bin/g++-mp-15 python -m pip install .
 ```
 
 Use a clean source tree or remove the previous CMake build cache when switching
-compilers. OpenMP support is required at build time; the default runtime setting
-remains `num_threads=1`.
+compilers.
+
+To build without OpenMP, for example when PyTorch already loads a different
+OpenMP runtime on macOS, rebuild from source with `MAGENT_ENABLE_OPENMP=OFF`:
+
+```sh
+MAGENT_ENABLE_OPENMP=OFF python -m pip install --no-cache-dir .
+```
+
+For direct CMake builds, pass `-DMAGENT_ENABLE_OPENMP=OFF` at configure time.
+Both build paths default to `ON`. A serial build accepts only `num_threads=1`.
+Setting `num_threads=1` on an OpenMP build still loads the OpenMP runtime.
 
 ## References
 ```
