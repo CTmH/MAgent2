@@ -281,11 +281,12 @@ class parallel_env(Complementary):
         self.tail = 2 * int(self.minimap_mode)
         self.features = (self.bits + 11) if self.extra_features else 0
 
-        def space(shape, coords):
+        def space(shape, coords, own_mark=False):
+            width = shape[2] + len(CHANNELS) + self.features + coords + int(own_mark)
             box = Box(
                 0,
                 2,
-                shape=(*shape[:2], shape[2] + len(CHANNELS) + self.features + coords),
+                shape=(*shape[:2], width),
                 dtype=np.float32,
             )
             if self.extra_features:
@@ -295,7 +296,9 @@ class parallel_env(Complementary):
 
         self.state_space = space((self.map_size, self.map_size, 5), 0)
         for group, h in enumerate(self.handles):
-            obs = space(self.env.get_view_space(h), self.tail)
+            obs = space(
+                self.env.get_view_space(h), self.tail, bool(group and self.extra_features)
+            )
             act = Discrete(30 if group else 5)
             for a in self.possible_agents:
                 if (a in self.colors) == bool(group):
@@ -539,6 +542,15 @@ class parallel_env(Complementary):
         """Copy entity features into local views without exposing unseen cells."""
         result = {}
         grid = self.state()
+        # A mark follows its target. Build a sparse per-observer list rather
+        # than adding ownership to the shared state or leaking target IDs.
+        own_marks = defaultdict(list)
+        if self.extra_features:
+            for target_id, point in self._positions(0).items():
+                target = self.targets[target_id]
+                if target.ttl > 0:
+                    for marker in target.markers:
+                        own_marks[marker].append(point)
         for g, h in enumerate(self.handles):
             if not g and not self.options["control_evaders"]:
                 continue
@@ -556,9 +568,18 @@ class parallel_env(Complementary):
                 visible = (view[..., 1] > 0) | (view[..., 1 + (channels - 1) // 2] > 0)
                 xs = x + dx[visible] - width // 2
                 ys = y + dy[visible] - height // 2
-                obs[visible, channels : channels + grid.shape[-1] - 5] = grid[
-                    xs, ys, 5:
-                ]
+                end = channels + len(CHANNELS)
+                obs[visible, channels:end] = grid[xs, ys, 5 : 5 + len(CHANNELS)]
+                if self.extra_features:
+                    if g:
+                        for tx, ty in own_marks.get(name, ()):
+                            u, v = tx - x + width // 2, ty - y + height // 2
+                            if 0 <= u < width and 0 <= v < height and visible[v, u]:
+                                obs[v, u, end] = 1
+                        end += 1
+                    obs[visible, end : end + self.features] = grid[
+                        xs, ys, 5 + len(CHANNELS) :
+                    ]
                 if self.minimap_mode:
                     obs[visible, -2] = xs / self.map_size
                     obs[visible, -1] = ys / self.map_size

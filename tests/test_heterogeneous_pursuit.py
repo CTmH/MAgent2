@@ -55,6 +55,36 @@ def test_mark_credit():
     e.close()
 
 
+def test_own_active_mark():
+    for mini in (False, True):
+        idx = 19 if mini else 17
+        e = setup_scene(extra_features=True, minimap_mode=mini, mark_duration=2)
+        assert e.state().shape[-1] == 52
+        obs, rewards, *_ = e.step({P0: 29, P1: 29})
+        assert obs[P0][6, 4, idx] == obs[P1][4, 6, idx] == 1
+        assert not obs[P2][..., idx].any()
+        assert obs["evader_0"].shape[-1] == idx + 35 + 2 * mini
+        assert all(e.observation_space(k).contains(x) for k, x in obs.items())
+        np.testing.assert_allclose(obs[P0][4, 4, -1 - 2 * mini], rewards[P0])
+        obs = e.step({"evader_0": 4})[0]
+        assert obs[P0][7, 4, idx] == 1 and obs[P0][6, 4, idx] == 0
+        obs = e.step({})[0]
+        assert not any(obs[a][..., idx].any() for a in (P0, P1, P2))
+        obs = e.step({P1: 29})[0]
+        assert obs[P1][5, 6, idx] == 1 and not obs[P0][..., idx].any()
+        obs = e.reset(seed=82)[0]
+        assert not any(obs[a][..., idx].any() for a in (P0, P1, P2))
+        e.close()
+
+    e = setup_scene(extra_features=True)
+    e.step({P0: 29})
+    for _ in range(3):
+        obs = e.step({P0: 0})[0]
+    assert not obs[P0][..., 17].any()
+    assert e.step({P0: 4})[0][P0][8, 4, 17] == 1
+    e.close()
+
+
 def test_mark_timing():
     e = setup_scene(mark_duration=1)
     e.step({**ATTACK, P0: 29})
@@ -143,7 +173,7 @@ def test_serialization_and_seeded_reset():
         env = pickle.loads(serialized)
         first = env.reset(seed=9)[0]
         again = env.reset(seed=9)[0]
-        assert first[P0].shape == (9, 9, 56)
+        assert first[P0].shape == (9, 9, 57)
         for name in first:
             np.testing.assert_array_equal(first[name], again[name])
         assert env.state_space.contains(env.state())
@@ -228,6 +258,7 @@ if __name__ == "__main__":
     for test in (
         test_mark_credit,
         test_mark_timing,
+        test_own_active_mark,
         test_dynamic,
         test_density,
         test_serialization_and_seeded_reset,
