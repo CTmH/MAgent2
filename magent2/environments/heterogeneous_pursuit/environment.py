@@ -1,6 +1,7 @@
 """Heterogeneous pursuit with a shared native A/B resolver and timed marks."""
 
 from collections import defaultdict
+from copy import deepcopy
 from dataclasses import dataclass
 
 import numpy as np
@@ -13,6 +14,11 @@ from magent2.environments.complementary_pursuit import parallel_env as Complemen
 from magent2.environments.magent_env import make_env
 
 from .layout import TYPES, Layout, density, integer, normalize, weights
+from .waves import check_wave_options, compile_waves, place_wave
+
+
+# Distinguish omitted legacy defaults from explicitly requested random arrivals.
+_UNSET = object()
 
 # Semantic channels precede native ID/action/reward and optional coordinate fields.
 CHANNELS = (
@@ -72,8 +78,10 @@ class parallel_env(Complementary):
     evaders they can mark. A successful hit requires both modes on the same
     evader in the same step, plus any mark and partner the evader requires.
 
-    Use continuous=True to allow new evaders to arrive after reset. Iterate
-    over agents each step because the set of controlled evaders can change.
+    Use continuous=True to allow new evaders to arrive after reset. Pass
+    waves and max_targets to schedule all arrivals, including the initial
+    population. Without waves, initial_count defaults to 10 and arrival_rate
+    to 0.5. Check agents each step as controlled evaders can enter or leave.
     See docs/heterogeneous_pursuit.md for parameters and observation channels.
     """
 
@@ -105,13 +113,14 @@ class parallel_env(Complementary):
         mark_reward_pool=0.05,
         reward_remark=False,
         invalid_mark_reward=0.0,
-        initial_count=10,
+        initial_count=_UNSET,
         counts=None,
         probabilities=(0.4, 0.15, 0.15, 0.15, 0.15),
         continuous=False,
         max_targets=None,
-        arrival_rate=0.5,
+        arrival_rate=_UNSET,
         phases=None,
+        waves=None,
         regions=None,
         layouts=None,
         recovery_strength=0.8,
@@ -121,9 +130,17 @@ class parallel_env(Complementary):
         event_stats=True,
         **rewards,
     ):
+        # Store resolved arguments in EzPickle. A reset override is never a
+        # new constructor default, even if the caller later edits its list.
+        if initial_count is _UNSET:
+            initial_count = 10 if waves is None else 0
+        if arrival_rate is _UNSET:
+            arrival_rate = 0.5 if waves is None else 0.0
         args = locals().copy()
-        for key in ("self", "__class__", "rewards"):
+        for key in ("self", "__class__", "rewards", "waves"):
             args.pop(key, None)
+        if waves is not None:
+            check_wave_options(args)
         size = integer(map_size, 10)
         self.colors = {
             f"pursuer_{color}_{i}": j
@@ -204,6 +221,18 @@ class parallel_env(Complementary):
                 life = life.get(kind, life.get(kind.split("_")[0]))
             self.limits.append(lifetimes(life))
         self.life_scale = max(1, max(pair[1] for pair in self.limits))
+        self._default_waves = None
+        if waves is not None:
+            # A future wave must not change normalized lifetimes visible now.
+            self.life_scale = max(self.life_scale, integer(max_cycles, 1))
+            self._default_waves = compile_waves(
+                waves,
+                size=size,
+                max_cycles=max_cycles,
+                marking=marking,
+                life_scale=self.life_scale,
+            )
+        self._waves = self._default_waves
         self.prices = weights(
             [
                 prices.get(
@@ -225,7 +254,9 @@ class parallel_env(Complementary):
         if not marking and (self.counts is not None and self.counts[1:].any()):
             raise ValueError("Use ordinary targets when marking is disabled")
         # IDs never repeat within a rollout. Only allocate observations for live agents.
-        limit = self.initial + (
+        # A reset override may fill every slot at step zero, even if the
+        # constructor schedule has no initial targets.
+        limit = (self.capacity if waves is not None else self.initial) + (
             self.capacity * (integer(max_cycles, 1) - 1) if continuous else 0
         )
         # Keep the feature width identical across small and large maps.
@@ -248,7 +279,8 @@ class parallel_env(Complementary):
             event_stats=event_stats,
             **rewards,
         )
-        EzPickle.__init__(self, **args, **rewards)
+        # Keep scheduled requests out of the public options dictionary.
+        EzPickle.__init__(self, waves=deepcopy(waves), **args, **rewards)
         self.possible_agents = list(self.colors)
         if control_evaders:
             self.possible_agents.extend(f"evader_{i}" for i in range(limit))
@@ -261,7 +293,13 @@ class parallel_env(Complementary):
         self._spaces()
         self.agents = []
         self._seed = seed
-        self.events = Events(0, ("ordinary", "exclusive", "heterogeneous"))
+        self.events = self._new_events()
+
+    def _new_events(self):
+        events = Events(self.frames, ("ordinary", "exclusive", "heterogeneous"))
+        if self._waves is not None and self.event_stats:
+            events.data["wave"] = []
+        return events
 
     def generate_map(self):
         # The parent initializes the native grid. Dynamic identities are created
@@ -296,9 +334,7 @@ class parallel_env(Complementary):
 
         self.state_space = space((self.map_size, self.map_size, 5), 0)
         for group, h in enumerate(self.handles):
-            obs = space(
-                self.env.get_view_space(h), self.tail, bool(group)
-            )
+            obs = space(self.env.get_view_space(h), self.tail, bool(group))
             act = Discrete(30 if group else 5)
             for a in self.possible_agents:
                 if (a in self.colors) == bool(group):
@@ -338,9 +374,25 @@ class parallel_env(Complementary):
         """Reset the board and return observations and per-agent information.
 
         Optional walls, pursuers and targets use absolute (x, y) coordinates.
-        Explicit placements must occupy distinct interior cells.
+        Explicit placements must occupy distinct interior cells. In wave mode,
+        options["waves"] replaces the schedule for this episode only.
         """
         options = options or {}
+        # Validate the entire override before touching the board or its RNGs.
+        schedule = self._default_waves
+        if "waves" in options:
+            if schedule is None:
+                raise ValueError("Construct with waves=[] to override waves at reset")
+            schedule = compile_waves(
+                options["waves"],
+                size=self.map_size,
+                max_cycles=self.max_cycles,
+                marking=self.options["marking"],
+                life_scale=self.life_scale,
+            )
+        if schedule is not None and "targets" in options:
+            raise ValueError("waves cannot be combined with reset targets")
+        self._waves = schedule
         if seed is not None or not hasattr(self, "placement"):
             # Separate streams keep extra movement draws from changing arrivals.
             sequence = np.random.SeedSequence(seed if seed is not None else self._seed)
@@ -353,7 +405,7 @@ class parallel_env(Complementary):
         self.names = {}
         self.targets = {}
         self.last_marks = set()
-        self.events = Events(0, ("ordinary", "exclusive", "heterogeneous"))
+        self.events = self._new_events()
         self.terrain = np.zeros((self.map_size, self.map_size), bool)
         self.terrain[1:-1, 1:-1] = True
 
@@ -436,7 +488,12 @@ class parallel_env(Complementary):
                 target.marked_at = self.frames
             points.append((x, y))
             records.append(target)
-        for uid, target in zip(self._add(0, points), records):
+        self._register_targets(points, records)
+
+    def _register_targets(self, points, records):
+        """Register a batch once, in the order accepted by the native grid."""
+        ids = self._add(0, points)
+        for uid, target in zip(ids, records, strict=True):
             self.names[uid] = f"evader_{self.serial}"
             self.serial += 1
             self.targets[uid] = target
@@ -447,9 +504,62 @@ class parallel_env(Complementary):
                     dict(spawns=1),
                     required_mark=target.color,
                 )
+        return ids
+
+    def _spawn_wave(self):
+        """Admit scheduled requests after departures and before observation."""
+        requests = self._waves.get(self.frames)
+        if not requests:
+            return
+        points = []
+        records = []
+        admitted = []
+        placements = place_wave(
+            requests, self._free(), self.capacity - len(self.targets)
+        )
+        for index, (request, status, point) in enumerate(placements):
+            subtype = TYPES.index(request.subtype)
+            life = request.lifetime
+            if life is None:
+                # Draw for rejected requests too, so an occupied cell cannot
+                # shift the lifetime draws of subsequent requests.
+                low, high = self.limits[subtype]
+                life = int(self.lifetime.integers(low, high + 1))
+            if point is not None:
+                points.append(point)
+                records.append(Target(subtype, life))
+            if not self.event_stats:
+                continue
+            detail = dict(
+                start=self.frames,
+                index=index,
+                type=request.subtype,
+                lifetime=life or None,
+                requested_position=request.positions[0],
+                position=point,
+                target=None,
+                status=status,
+            )
+            self.events.data["wave"].append(detail)
+            if point is not None:
+                admitted.append(detail)
+            elif self.frames and status == "blocked":
+                self.events.record(
+                    request.subtype.split("_")[0],
+                    None,
+                    dict(unplaced=1),
+                    required_type=request.subtype,
+                )
+        ids = self._register_targets(points, records)
+        if self.event_stats:
+            for detail, uid in zip(admitted, ids, strict=True):
+                detail["target"] = self.names[uid]
 
     def _populate(self, initial=False):
-        """Place the initial population or draw arrivals for the active phase."""
+        """Use exactly one source of targets, including during reset."""
+        if self._waves is not None:
+            self._spawn_wave()
+            return
         _, rate, p, spatial, _ = self.layout.phase(self.frames)
         capacity = self.capacity - len(self.targets)
         n = self.initial if initial else min(capacity, int(self.arrivals.poisson(rate)))
@@ -532,9 +642,8 @@ class parallel_env(Complementary):
                     out[:length] = native[:length]
                     out[-1] = native[length]
                     if uid in self.last_marks:
-                        out[self.bits + 2] = (
-                            0  # Native stay is the movement placeholder.
-                        )
+                        # Native stay is the movement placeholder.
+                        out[self.bits + 2] = 0
                         out[-2] = 1
         return result
 
@@ -696,7 +805,7 @@ class parallel_env(Complementary):
             )
         self.env.step()
         self.frames += 1
-        self.events = Events(self.frames, ("ordinary", "exclusive", "heterogeneous"))
+        self.events = self._new_events()
         rewards = {}
         dead = set()
         for h, positions in zip(self.handles, (prey, hunters)):

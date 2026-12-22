@@ -158,7 +158,7 @@ ordinary, exclusive_black, exclusive_white, heterogeneous_black, heterogeneous_w
   set subtype and region weights when positive. A zero sum pauses arrivals.
   Omit fixed counts to let the schedule control subtype frequencies.
 
-With `continuous=True`, draw arrivals each step from a Poisson distribution
+With `continuous=True` and `waves=None`, draw arrivals from a Poisson distribution
 with mean `arrival_rate=0.5` unless overridden. Admit at most the number of
 vacancies below `max_targets` (default initial population, at least one).
 `evader_lifetime` accepts `None` (unlimited), a positive integer, an
@@ -192,6 +192,76 @@ inclusive pair of integers or a dictionary keyed by family or subtype.
   remaining mark duration. The target list must match the initial count.
   Use `walls=[]` to disable random obstacles.
 
+### Scheduled waves
+
+Use `waves` with `continuous=True` and an explicit `max_targets` (the limit on
+live evaders) to schedule all arrivals, including the initial population.
+This example requests two evaders after four joint steps. The first pursuer
+stays at (8, 7), so the first evader appears at (8, 8).
+
+```python
+from magent2.environments import heterogeneous_pursuit_v1 as hp
+
+schedule = [
+    {
+        "start": 4,
+        "targets": [
+            {
+                "type": "heterogeneous_black",
+                "positions": [(8, 7), (8, 8)],
+                "lifetime": 6,
+            },
+            {"type": "ordinary", "positions": [(12, 7)]},
+        ],
+    }
+]
+env = hp.parallel_env(
+    waves=[], continuous=True, max_targets=4, max_cycles=16,
+    obstacle_density=0, evader_policy="stationary",
+)
+starts = [(8, 7), (5, 5), (6, 5), (11, 8), (12, 8), (13, 8)]
+observations, infos = env.reset(
+    seed=42, options={"pursuers": starts, "waves": schedule}
+)
+for _ in range(4):
+    observations, rewards, terminated, truncated, infos = env.step(
+        {name: 2 for name in env.agents}
+    )
+print(env.get_event_stats()["wave"])
+env.close()
+```
+
+Pass `waves=schedule` at construction to reuse a schedule. A list in
+`reset(options={"waves": ...})` replaces it for one episode. Omitting the
+override restores the constructor schedule. An empty list enables wave
+mode with no scheduled arrivals. Empty intervals do not end a continuous
+episode, even after the final wave.
+
+- **Timing.** Each wave has an integer `start` in `[0, max_cycles)` and a list
+  of `targets`. Start times must strictly increase. Group simultaneous requests
+  in one list. Step zero is the initial observation. Subsequent waves arrive
+  after movement and departures, before the next observation. A target with
+  start 4 and lifetime 6 can act on steps 5 through 10. Each AEC cycle counts
+  as one joint step. No arrivals occur after termination or truncation.
+- **Placement.** Use a `type` from the five subtypes above and one or more
+  ordered `positions` as integer (x, y) pairs inside the border. With
+  `marking=False`, use only `ordinary`. Requests are processed in list order.
+  While capacity remains, the first cell free of walls, live agents and
+  earlier reservations wins. Requests with no free candidate or no remaining
+  capacity are skipped permanently. No cell is reserved before the scheduled
+  step. Different policies can produce different placements on the same schedule.
+- **Lifetime.** Omit `lifetime` to use `evader_lifetime` for the subtype.
+  An explicit lifetime must be a positive integer at most the larger of
+  `max_cycles` and the maximum configured `evader_lifetime`. This fixed bound
+  normalizes remaining life throughout wave mode, including reset overrides.
+  Skipped requests still draw inherited lifetimes to keep later draws aligned.
+  Capture prices follow the existing family and subtype rules.
+- **Compatibility.** Omit `initial_count` and `arrival_rate` or set them to
+  zero. Wave mode rejects nonzero values, `counts`, `phases` and reset-time
+  `targets`. The `walls` and `pursuers` options still apply. Regional weights
+  do not redirect scheduled arrivals. With `waves=None` (the default), the
+  original population settings apply and reset-time waves are unavailable.
+
 ## Observations and global state
 
 Local observations are float32 arrays indexed by **[y, x, channel]**.
@@ -201,7 +271,7 @@ entities contribute local attributes. Channel blocks appear in this order.
 | Block | Width | Contents |
 | --- | ---: | --- |
 | Native grid | 5 or 7 | Wall, then presence and HP for each team, with one density channel per team in minimap mode |
-| Entity attributes | 12 | Black, white, ordinary, exclusive, heterogeneous, needs black, needs white, marked black, marked white, remaining mark fraction, finite lifetime flag, remaining life divided by maximum configured lifetime |
+| Entity attributes | 12 | Black, white, ordinary, exclusive, heterogeneous, needs black, needs white, marked black, marked white, remaining mark fraction, finite lifetime flag, remaining life divided by the configured lifetime bound (see Scheduled waves for wave mode) |
 | Own mark, all pursuers | 1 | This visible target carries an active mark made by the observer |
 | `extra_features=True` | 35 | 24 ID bits, 5 movement indicators, 2 mode indicators, 2 normalized offsets, mark indicator, previous reward |
 | `minimap_mode=True` | 2 | Visible entities' x and y coordinates divided by map size |
@@ -242,3 +312,21 @@ cycle. The counters reset each step, independently of reward weights.
   Required color codes are 0 (none), 1 (black) and 2 (white).
 - `infos[agent]["events"]` counts individual participation. Summing it over
   agents can count one team event several times.
+
+In wave mode the same snapshot includes a `wave` list for the current step,
+empty when no requests were due. Read it immediately after reset for step zero.
+Each entry has a `start`, zero-based `index` within the wave, `type`, resolved
+`lifetime` (`None` for unlimited), `requested_position` (first candidate),
+actual `position`, `target` name and `status`. Failed requests have no position
+or name and consume no ID. Keep this diagnostic data out of policy inputs.
+
+| Status | Result |
+| --- | --- |
+| `primary` | The first candidate was free. |
+| `fallback` | A later candidate was used. |
+| `blocked` | No listed cell was available. |
+| `capacity` | The live limit was reached before checking cells. |
+
+Step-zero requests leave transition counters at zero. On later steps,
+`spawns` counts successful arrivals and `unplaced` counts blocked requests.
+Read `capacity` failures separately from the wave list.
